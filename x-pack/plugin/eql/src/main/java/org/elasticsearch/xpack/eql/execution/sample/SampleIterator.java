@@ -18,6 +18,7 @@ import org.elasticsearch.action.search.ShardSearchFailure;
 import org.elasticsearch.common.breaker.CircuitBreaker;
 import org.elasticsearch.core.TimeValue;
 import org.elasticsearch.search.SearchHit;
+import org.elasticsearch.search.SearchShardTarget;
 import org.elasticsearch.search.aggregations.Aggregation;
 import org.elasticsearch.search.aggregations.bucket.composite.InternalComposite;
 import org.elasticsearch.xpack.eql.EqlIllegalArgumentException;
@@ -42,6 +43,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Stack;
 
 import static org.elasticsearch.action.ActionListener.runAfter;
@@ -385,7 +387,7 @@ public class SampleIterator implements Executable {
         int maxSamplesPerKey
     ) {
         for (SearchHit o : hits.get(currentCriterion)) {
-            if (partial.contains(o) == false) {
+            if (containsSameDocument(partial, o) == false) {
                 partial.add(o);
                 if (currentCriterion == hitsCount - 1) {
                     result.add(new ArrayList<>(partial));
@@ -401,6 +403,39 @@ public class SampleIterator implements Executable {
                 partial.remove(partial.size() - 1);
             }
         }
+    }
+
+    private static boolean containsSameDocument(List<SearchHit> partial, SearchHit candidate) {
+        for (SearchHit hit : partial) {
+            if (sameDocument(hit, candidate)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Identifies whether two hits refer to the same document across stage searches.
+     * Ignores {@link SearchShardTarget#getNodeId()} and hit payload fields so PIT shard relocation
+     * between stages does not allow one document to satisfy multiple stages of a sample.
+     */
+    static boolean sameDocument(SearchHit a, SearchHit b) {
+        if (a == b) {
+            return true;
+        }
+        if (Objects.equals(a.getId(), b.getId()) == false || Objects.equals(a.getNestedIdentity(), b.getNestedIdentity()) == false) {
+            return false;
+        }
+        SearchShardTarget shardA = a.getShard();
+        SearchShardTarget shardB = b.getShard();
+        if (shardA != null && shardB != null) {
+            return Objects.equals(shardA.getShardId(), shardB.getShardId())
+                && Objects.equals(shardA.getClusterAlias(), shardB.getClusterAlias());
+        }
+        if (shardA == null && shardB == null) {
+            return Objects.equals(a.getIndex(), b.getIndex()) && Objects.equals(a.getClusterAlias(), b.getClusterAlias());
+        }
+        return false;
     }
 
     private void addMemory(long bytes, String label) {
